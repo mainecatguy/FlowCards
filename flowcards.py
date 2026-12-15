@@ -775,7 +775,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def make_server(store, port):
     handler = type("BoundHandler", (Handler,), {"store": store})
-    return http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    return Server(("127.0.0.1", port), handler)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    # HTTPServer reuses addresses, and on Windows that lets a second FlowCards bind a port the first one still
+    # answers on. Without it, a taken port fails to bind and main() moves to the next one.
+    allow_reuse_address = False
+    allow_reuse_port = False
 
 
 # ---------------------------------------------------------------- CLI

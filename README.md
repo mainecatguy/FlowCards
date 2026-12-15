@@ -1,0 +1,56 @@
+# FlowCards
+
+FlowCards helps you batch review agent-written specifications and plans while managing their state with a kanban board.
+Annotate, edit, give feedback and answer questions on individual cards, in large batches to waste less of your time (and
+agent context), with deltas and read/unread markers.
+
+## How it works
+
+Your cards are markdown files. Each state you manage is a folder, and a card changes state when its file moves from one
+folder to another. FlowCards shows them as a kanban board, but a card is only one line: its subject, like an email.
+
+- **Board.** One column per state. Drag a card to another column to send it there. Click a column's name, or a tab at the
+  top, to view a single state, tick cards and send them from there.
+- **Sending.** With fewer than 5 states, every other state gets a button. With more, use "Send to...". If you set a rejected
+  state, there is also a Reject button. Every send shows an Undo button for 15 seconds, and undo moves the card back.
+  Unanswered questions don't stop a send.
+- **Read and unread.** "Mark read" marks the whole card read: its lines turn green. Click a line number to mark one line.
+  When the card changes later (say your agent applied your feedback), only the changed lines are unread again, and the lines
+  you read before stay green. So you only reread what changed.
+- **Changes.** "Show changes" shows what changed since you last pressed Mark read. It's hidden by default. Mark read resets it.
+- **Annotate (the default).** Click a line, shift-click or select text to take in more lines, and type a comment. There is
+  also a box for a comment on the whole card.
+- **Edit.** The Edit button lets you change the card's text yourself. If the file changed on disk while you were editing,
+  FlowCards won't overwrite it and tells you.
+- **Questions.** Each item listed under `Questions:` in a card gets an answer box. Ask as many as you want.
+- **One pass for your agent.** Everything you do is saved as you type, and all of it, for every card, is collected in
+  `.flowcards/pending.md` in your project. When you're done, tell your agent to apply your FlowCards feedback.
+
+Keys: `j`/`k` next and previous card, `r` mark read, `Esc` close.
+
+## Getting started
+
+See [SETUP.md](SETUP.md). Your agent follows [AGENT-SETUP.md](AGENT-SETUP.md).
+
+To try it on the example project first:
+
+```
+python flowcards.py --project examples/demo-project
+```
+
+(It writes its own data into `examples/demo-project/.flowcards/`. Copy the folder first if you want to keep it clean.)
+
+## Requirements
+
+Python 3.8 or later. Nothing else: no packages, no build step. It runs on your own computer and only listens on
+`127.0.0.1`.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `flowcards.py` | The program: a small local web server, and the `check`, `pending` and `applied` commands. |
+| `static/` | The page. |
+| `scripts/folder_cards.py` | Ready-made list and move scripts for projects where each state is one folder. |
+| `examples/demo-project/` | A small project to try it on. |
+| `tests/test_flowcards.py` | Tests: `python tests/test_flowcards.py` |

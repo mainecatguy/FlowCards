@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+examples/demo-project/.flowcards/*
+!examples/demo-project/.flowcards/config.json

@@ -1,0 +1,16 @@
+{
+  "title": "FlowCards demo",
+  "states": [
+    {"name": "refinement", "label": "Refinement", "folder": "cards/refinement"},
+    {"name": "planning", "label": "Planning", "folder": "cards/planning"},
+    {"name": "todo", "label": "Todo", "folder": "cards/todo"},
+    {"name": "rejected", "label": "Rejected", "folder": "cards/rejected", "hidden": true}
+  ],
+  "list_command": ["{python}", "{flowcards}/scripts/folder_cards.py", "list"],
+  "move_command": ["{python}", "{flowcards}/scripts/folder_cards.py", "move", "{card}", "{state}"],
+  "question_label": "Questions:",
+  "reject_state": "rejected",
+  "undo_seconds": 15,
+  "send_buttons_below": 5,
+  "port": 8765
+}

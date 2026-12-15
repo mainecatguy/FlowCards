@@ -195,7 +195,8 @@ class Store:
         self.cards_dir = self.root / "cards"
         self.fb_dir = self.root / "feedback"
         self.applied_dir = self.fb_dir / "applied"
-        for d in (self.cards_dir, self.applied_dir):
+        self.threads_dir = self.root / "threads"
+        for d in (self.cards_dir, self.applied_dir, self.threads_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.index = read_json(self.root / "index.json", {"paths": {}})
@@ -228,6 +229,12 @@ class Store:
         st = read_json(self.card_path(cid) / "state.json", None)
         if st is None:
             raise FlowCardsError(f"Unknown card {cid}")
+        # Fields added with threads; cards saved before them get their defaults.
+        st.setdefault("ever_read", any(st["read"]))       # the user has marked something read on this card
+        st.setdefault("fresh", [False] * len(st["read"]))  # lines changed by someone else after the user read the card
+        st.setdefault("thread_seen", 0)                    # thread posts the user has seen
+        if len(st["fresh"]) != len(st["read"]):
+            st["fresh"] = (st["fresh"] + [False] * len(st["read"]))[:len(st["read"])]
         return st
 
     def save(self, st):
@@ -245,7 +252,7 @@ class Store:
             if not self.card_path(cid).exists():
                 break
         st = {"id": cid, "path": rel, "paths": [rel], "hash": None, "mtime": None, "version": 0,
-              "baseline": 0, "read": [], "first_seen": now_iso()}
+              "baseline": 0, "read": [], "fresh": [], "ever_read": False, "thread_seen": 0, "first_seen": now_iso()}
         self.card_path(cid).mkdir(parents=True, exist_ok=True)
         self.save(st)
         self.index["paths"][rel] = cid
@@ -285,8 +292,14 @@ class Store:
             new_lines = split_lines(text)
             if old is None:
                 st["read"] = [mark_changed] * len(new_lines)
+                st["fresh"] = [False] * len(new_lines)
             else:
-                st["read"] = carry_read(split_lines(old), st["read"], new_lines, mark_changed)
+                old_lines = split_lines(old)
+                st["read"] = carry_read(old_lines, st["read"], new_lines, mark_changed)
+                # Lines someone else changed after the user had read the card are "fresh" until the user reads them.
+                # The user's own edits (mark_changed) are never fresh.
+                st["fresh"] = carry_read(old_lines, st["fresh"], new_lines,
+                                         st["ever_read"] and not mark_changed)
             n = st["version"] + 1
             vdir = self.card_path(cid) / "versions"
             vdir.mkdir(exist_ok=True)
@@ -388,12 +401,14 @@ class Store:
         if fb is None and create:
             st = self.load(cid)
             fb = {"id": cid, "path": st["path"], "note": "", "annotations": [], "answers": [], "edits": [],
-                  "sends": [], "created": now_iso()}
+                  "sends": [], "posts": [], "created": now_iso()}
+        if fb is not None:
+            fb.setdefault("posts", [])   # ids of the user's thread posts not yet applied
         return fb
 
     def save_feedback(self, fb):
         empty = not (fb["note"].strip() or fb["annotations"] or any(a["answer"].strip() for a in fb["answers"])
-                     or fb["edits"] or fb["sends"])
+                     or fb["edits"] or fb["sends"] or fb.get("posts"))
         if empty:
             if self.fb_path(fb["id"]).exists():
                 self.fb_path(fb["id"]).unlink()
@@ -405,9 +420,94 @@ class Store:
     def has_feedback(self, cid):
         return self.fb_path(cid).exists()
 
-    # ---- card view
-    def card_view(self, cid):
+    # ---- threads
+    # A card's thread is .flowcards/threads/<id>.jsonl, one post per line, oldest first:
+    #   {"id": ..., "by": "user" | "agent", "name": "Claude", "time": ..., "text": ...}
+    # Posts are only ever appended, so the server and an agent's `reply` command can both add posts safely.
+    # Threads stay when feedback is applied: they are the card's conversation.
+
+    def thread_path(self, cid):
+        return self.threads_dir / f"{cid}.jsonl"
+
+    def thread(self, cid):
+        try:
+            with open(self.thread_path(cid), "r", encoding="utf-8") as f:
+                raw = f.read()
+        except FileNotFoundError:
+            return []
+        posts = []
+        for line in raw.splitlines():
+            if line.strip():
+                try:
+                    posts.append(json.loads(line))
+                except ValueError:
+                    pass          # a half-written last line; it is complete on the next read
+        return posts
+
+    def add_post(self, cid, by, text, name=None):
+        text = text.replace("\r\n", "\n").strip("\n")
+        if not text.strip():
+            raise FlowCardsError("The post is empty.")
+        if by not in ("user", "agent"):
+            raise FlowCardsError(f"Unknown author {by}")
+        post = {"id": secrets.token_hex(4), "by": by, "name": name or ("You" if by == "user" else "Claude"),
+                "time": now_iso(), "text": text}
+        line = json.dumps(post, ensure_ascii=False) + "\n"
+        with open(self.thread_path(cid), "a", encoding="utf-8", newline="\n") as f:
+            f.write(line)
+        return post
+
+    def user_post(self, cid, text):
+        """The user posts in a card's thread. The post also goes to pending feedback, so the agent sees it."""
         with self.lock:
+            st = self.load(cid)
+            post = self.add_post(cid, "user", text)
+            st["thread_seen"] = len(self.thread(cid))
+            self.save(st)
+            fb = self.feedback(cid)
+            fb["posts"].append(post["id"])
+            self.save_feedback(fb)
+            return self.card_view(cid)
+
+    def resolve(self, key):
+        """A card id, or a card path (current or past) relative to the project, to a card id. Never writes."""
+        key = str(key).strip()
+        if re.fullmatch(r"[0-9a-f]{8}", key) and (self.card_path(key) / "state.json").exists():
+            return key
+        rel = self.rel(key)
+        cid = self.index["paths"].get(rel)
+        if cid:
+            return cid
+        for p in self.cards_dir.glob("*/state.json"):     # a card the project moved since FlowCards last listed it
+            st = read_json(p, None)
+            if st and rel in st.get("paths", []):
+                return st["id"]
+        raise FlowCardsError(f"FlowCards does not know the card {key}. Use its id or path from pending.md.")
+
+    def thread_text(self, cid, new_ids=()):
+        posts = self.thread(cid)
+        out = []
+        for p in posts:
+            mark = " (new)" if p["id"] in new_ids else ""
+            body = p["text"].split("\n")
+            out.append(f"- {p['time']} {p['name']}{mark}: {body[0]}")
+            out += ["  " + t for t in body[1:]]
+        return out
+
+    # ---- card view
+    def card_view(self, cid, seen=False):
+        """seen: the user has the card open, so every thread post is now seen."""
+        with self.lock:
+            if seen:
+                st = self.load(cid)
+                n = len(self.thread(cid))
+                if st["thread_seen"] != n:
+                    seen_before = st["thread_seen"]
+                    st["thread_seen"] = n
+                    self.save(st)
+                    view = self.card_view(cid)
+                    view["thread_new_from"] = seen_before
+                    return view
             st = self.refresh(cid)
             lines = self.current_lines(st)
             fb = self.feedback(cid)
@@ -426,7 +526,14 @@ class Store:
                 "unread": unread, "questions": qs, "orphan_answers": orphan,
                 "note": fb["note"], "annotations": fb["annotations"], "edits": len(fb["edits"]),
                 "has_delta": st["baseline"] != st["version"],
+                "thread": self.thread(cid), "thread_new_from": st["thread_seen"],
+                "changed_unseen": self.changed_unseen(st, lines),
             }
+
+    @staticmethod
+    def changed_unseen(st, lines):
+        """Lines changed by someone else after the user read the card, that the user has not read since."""
+        return sum(1 for t, r, f in zip(lines, st["read"], st["fresh"]) if t.strip() and f and not r)
 
     def card_row(self, cid):
         st = self.load(cid)
@@ -436,11 +543,16 @@ class Store:
         answered = set()
         if fb:
             answered = {a["question"] for a in fb["answers"] if a["answer"].strip()}
+        posts = self.thread(cid)
+        new_replies = sum(1 for p in posts[st["thread_seen"]:] if p["by"] == "agent")
+        changed = self.changed_unseen(st, lines)
         return {
             "id": cid, "path": st["path"], "subject": subject_of(lines, Path(st["path"]).stem),
             "unread": sum(1 for t, r in zip(lines, st["read"]) if t.strip() and not r),
             "questions": len(qs), "open_questions": sum(1 for q in qs if q["text"] not in answered),
             "feedback": fb is not None, "hash": st["hash"],
+            "posts": len(posts), "new_replies": new_replies, "changed_unseen": changed,
+            "unread_response": bool(new_replies or changed),
         }
 
     def board(self):
@@ -467,11 +579,16 @@ class Store:
             st = self.refresh(cid)
             if lines is None:
                 st["read"] = [True] * len(st["read"])
+                st["fresh"] = [False] * len(st["read"])
                 st["baseline"] = st["version"]          # "Mark read" resets the delta
+                st["ever_read"] = True
             else:
                 for i in lines:
                     if 0 <= i < len(st["read"]):
                         st["read"][i] = bool(read)
+                        if read:
+                            st["fresh"][i] = False
+                            st["ever_read"] = True
             self.save(st)
             return self.card_view(cid)
 
@@ -528,6 +645,8 @@ class Store:
             crlf = b"\r\n" in raw
             old = self.version_text(cid, st["version"]) or ""
             new = text.replace("\r\n", "\n")
+            st["ever_read"] = True     # the user worked on this card
+            self.save(st)
             with open(path, "w", encoding="utf-8", newline="\r\n" if crlf else "\n") as f:
                 f.write(new)
             self.refresh(cid, mark_changed=True, force=True)
@@ -622,7 +741,10 @@ class Store:
                  f"Written {now_iso()} from `.flowcards/feedback/`. {len(fbs)} card(s) with feedback not yet applied.",
                  "Line numbers start at 1. Quotes are the card text the comment was made on.",
                  "After applying a card's feedback: `python <FlowCards>/flowcards.py applied --project <project> <card id>`"
-                 " (or `--all`).", ""]
+                 " (or `--all`).",
+                 "To answer the user on a card's thread (they see it in FlowCards): "
+                 "`python <FlowCards>/flowcards.py reply --project <project> <card id> \"your reply\"`"
+                 " (or `--file <reply.md>`).", ""]
         for fb in fbs:
             cid = fb["id"]
             try:
@@ -641,6 +763,10 @@ class Store:
                 parts.append("")
             if fb["note"].strip():
                 parts += ["Comment on the whole card:", "", fb["note"].strip(), ""]
+            if fb.get("posts"):
+                parts += ["Thread (oldest first; the user's posts marked (new) are not applied yet):", ""]
+                parts += self.thread_text(cid, set(fb["posts"]))
+                parts.append("")
             if fb["annotations"]:
                 parts.append("Annotations:")
                 parts.append("")
@@ -725,7 +851,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if u.path == "/api/board":
                 return self._send(200, self.store.board())
             if u.path == "/api/card":
-                return self._send(200, self.store.card_view(q["id"][0]))
+                return self._send(200, self.store.card_view(q["id"][0], seen=q.get("seen") == ["1"]))
             if u.path == "/api/delta":
                 return self._send(200, self.store.delta(q["id"][0]))
             if u.path == "/api/pending":
@@ -758,6 +884,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                   data.get("text", ""), data.get("ann_id")))
             if p == "/api/note":
                 return self._send(200, s.set_note(data["id"], data.get("text", "")))
+            if p == "/api/post":
+                return self._send(200, s.user_post(data["id"], data.get("text", "")))
             if p == "/api/answer":
                 return self._send(200, s.answer(data["id"], data["question"], data.get("text", "")))
             if p == "/api/edit":
@@ -789,8 +917,13 @@ class Server(http.server.ThreadingHTTPServer):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="flowcards", description="Batch review of markdown cards on a kanban board.")
-    ap.add_argument("command", nargs="?", default="serve", choices=["serve", "check", "pending", "applied"])
-    ap.add_argument("cards", nargs="*", help="applied: card ids or paths")
+    ap.add_argument("command", nargs="?", default="serve",
+                    choices=["serve", "check", "pending", "applied", "thread", "reply"])
+    ap.add_argument("cards", nargs="*",
+                    help="applied: card ids or paths. thread: one card. reply: one card, then the reply text "
+                         "(\"-\" reads it from stdin)")
+    ap.add_argument("--file", help="reply: read the reply text from this file (UTF-8)")
+    ap.add_argument("--name", default="Claude", help="reply: the name shown on the post (default: Claude)")
     ap.add_argument("--project", default=".", help="project folder (default: current folder)")
     ap.add_argument("--config", help="config file (default: <project>/.flowcards/config.json)")
     ap.add_argument("--port", type=int)
@@ -821,6 +954,30 @@ def main(argv=None):
                 ap.error("applied needs card ids/paths or --all")
             done = store.applied(a.cards, a.all)
             print(f"Moved feedback to .flowcards/feedback/applied/: {', '.join(done) or 'none'}")
+            return 0
+        if a.command in ("thread", "reply"):
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            if not a.cards:
+                ap.error(f"{a.command} needs a card id or path")
+            cid = store.resolve(a.cards[0])
+            st = store.load(cid)
+            if a.command == "reply":
+                if a.file:
+                    text = Path(a.file).read_text(encoding="utf-8")
+                elif a.cards[1:] == ["-"]:
+                    text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+                else:
+                    text = " ".join(a.cards[1:])
+                if not text.strip():
+                    ap.error("reply needs the reply text, \"-\" for stdin, or --file")
+                store.add_post(cid, "agent", text, a.name)
+                print(f"Posted to the thread of {st['path']} (id {cid}).")
+                return 0
+            lines = store.thread_text(cid)
+            subject = subject_of(store.current_lines(st), Path(st["path"]).stem)
+            sys.stdout.write("\n".join([f"# {subject}", "", f"Card: `{st['path']}` (id {cid})", ""]
+                                       + (lines or ["No posts yet."])) + "\n")
             return 0
         port = a.port or cfg["port"]
         for tries in range(20):  # The port may be taken by another program: use the next free one.

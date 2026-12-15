@@ -96,6 +96,7 @@ python "C:\path\to\FlowCards\flowcards.py" --project "%~dp0."
 | `cards/<id>/versions/<n>.md` | Each version of the card text FlowCards has seen. The delta and the read marks come from these. |
 | `feedback/<id>.json` | The user's annotations, answers, edits and sends for one card, not yet applied. |
 | `feedback/applied/` | Feedback that has been applied, kept so nothing is lost. |
+| `threads/<id>.jsonl` | Each card's thread, one post per line, oldest first. Kept when feedback is applied. |
 | `pending.md`, `pending.json` | All unapplied feedback for every card, in one file. |
 | `moves.log` | Every move FlowCards made, and its result. |
 
@@ -120,3 +121,24 @@ python <FlowCards>/flowcards.py applied --project <project> --all
 
 When you change a card, the user sees only your changed lines as unread next time, so change only what the feedback asks for.
 Re-wrapping a paragraph makes every re-wrapped line unread.
+
+## Replying to the user on a card
+
+Each card has a thread at its bottom. The user's new posts are in `pending.md` under "Thread", and the user sees your replies
+on the card in FlowCards (and the card shows up in their "Unread responses" tab). Answer a question or comment there, rather
+than only in chat:
+
+```
+python <FlowCards>/flowcards.py reply --project <project> <card id or path> "Your reply."
+python <FlowCards>/flowcards.py reply --project <project> <card id or path> --file reply.md
+python <FlowCards>/flowcards.py reply --project <project> <card id or path> -        (reads the reply from stdin)
+```
+
+The card can be its id, its current path, or a path it had before a move. `--name` changes the name shown on the post
+(default `Claude`). To read a card's whole thread:
+
+```
+python <FlowCards>/flowcards.py thread --project <project> <card id or path>
+```
+
+Both work whether or not FlowCards is running. Replying does not mark feedback applied; run `applied` for that as before.

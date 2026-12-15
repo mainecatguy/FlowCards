@@ -100,6 +100,22 @@ textarea { width: 100%; background: var(--panel); border: 1px solid var(--line);
 .compose .acts { margin-top: 4px; display: flex; gap: 6px; }
 .section { padding: 8px 16px 16px; }
 .section h4 { margin: 8px 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.badge.reply { color: var(--accent); border-color: var(--accent); }
+.badge.changed { color: var(--accent); }
+#tabs button.responses.has .n { color: var(--accent); font-weight: 600; }
+
+/* thread */
+.post { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 6px 0; max-width: 92%; }
+.post.user { margin-left: auto; background: var(--hover); }
+.post.agent { border-left: 3px solid var(--accent); }
+.post.new { background: var(--add); }
+.post .who { font-size: 11px; color: var(--muted); }
+.post .body { white-space: pre-wrap; word-break: break-word; }
+.newtag { color: var(--accent); font-weight: 600; }
+.post-compose { margin-top: 8px; }
+.post-compose .acts { margin-top: 4px; display: flex; gap: 6px; justify-content: flex-end; }
+.hint.nopad { padding: 4px 0; }
+
 .edit-area textarea { font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; min-height: 60vh; }
 .saved { color: var(--muted); font-size: 11px; margin-left: 6px; }
 

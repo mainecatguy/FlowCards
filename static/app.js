@@ -15,6 +15,9 @@ let editingAnn = null;       // annotation id being edited
 let checked = new Set();     // rows ticked in a state view
 let dragging = false;
 const timers = {};
+const drafts = {};           // card id -> unsent thread post
+const RESPONSES = "__responses";   // the "Unread responses" view
+let responsesKeep = new Set();     // rows shown in that view last time
 
 async function api(path, body) {
   const opt = body === undefined ? {} : {
@@ -56,9 +59,19 @@ function toast(msg, opts = {}) {
 const visibleStates = () => board.states.filter(s => !s.hidden);
 const stateOf = id => { for (const s of board.states) if (s.cards.some(c => c.id === id)) return s.name; return null; };
 const label = name => (board.states.find(s => s.name === name) || { label: name }).label;
+// Cards the user read that changed afterwards, or with a reply the user hasn't seen. Each card once, in board order.
+const responseCards = () => {
+  const seen = new Set(), out = [];
+  for (const s of board.states) for (const c of s.cards)
+    if (c.unread_response && !seen.has(c.id)) { seen.add(c.id); out.push({ ...c, state: s.name }); }
+  return out;
+};
 
-function rowHtml(c, withBox) {
+function rowHtml(c, withBox, withState) {
   const badges = [];
+  if (withState) badges.push(`<span class="badge" title="State">${esc(label(c.state))}</span>`);
+  if (c.new_replies) badges.push(`<span class="badge reply" title="Replies you haven't seen">${c.new_replies} new ${c.new_replies === 1 ? "reply" : "replies"}</span>`);
+  if (c.changed_unseen) badges.push(`<span class="badge changed" title="Lines changed after you read the card">${c.changed_unseen} changed</span>`);
   if (c.open_questions) badges.push(`<span class="badge q" title="Unanswered questions">${c.open_questions}?</span>`);
   if (c.unread) badges.push(`<span class="badge" title="Unread lines">${c.unread} unread</span>`);
   if (c.feedback) badges.push(`<span class="badge" title="Has feedback Claude has not applied yet">✎</span>`);
@@ -71,6 +84,9 @@ function renderTabs() {
   const tabs = [`<button data-view="board" class="${view === "board" ? "on" : ""}">Board</button>`];
   for (const s of visibleStates())
     tabs.push(`<button data-view="${esc(s.name)}" class="${view === s.name ? "on" : ""}">${esc(s.label)}<span class="n">${s.cards.length}</span></button>`);
+  const nr = responseCards().length;
+  tabs.push(`<button data-view="${RESPONSES}" class="responses ${view === RESPONSES ? "on" : ""} ${nr ? "has" : ""}"
+    title="Cards that changed after you read them, or have a reply you haven't seen">Unread responses<span class="n">${nr}</span></button>`);
   $("#tabs").innerHTML = tabs.join("");
   $("#title").textContent = board.title;
   document.title = board.title + " · FlowCards";
@@ -83,6 +99,16 @@ function renderList() {
     el.innerHTML = `<div class="columns">${visibleStates().map(s => `
       <div class="col" data-state="${esc(s.name)}"><h3 data-view="${esc(s.name)}" title="Open this state">${esc(s.label)} · ${s.cards.length}</h3>
       <div class="rows">${s.cards.map(c => rowHtml(c, false)).join("") || `<div class="empty">No cards</div>`}</div></div>`).join("")}</div>`;
+  } else if (view === RESPONSES) {
+    // Rows stay listed while their card is open, so opening one doesn't make the list jump.
+    const rows = responseCards();
+    if (card && !rows.some(c => c.id === card.id) && responsesKeep.has(card.id)) {
+      const r = board.states.flatMap(s => s.cards.map(c => ({ ...c, state: s.name }))).find(c => c.id === card.id);
+      if (r) rows.push(r);
+    }
+    responsesKeep = new Set(rows.map(c => c.id));
+    el.innerHTML = `<div class="statebar"><span>Cards that changed after you read them, or have a reply you haven't seen.</span></div>
+      <div class="rows">${rows.map(c => rowHtml(c, false, true)).join("") || `<div class="empty">No unread responses</div>`}</div>`;
   } else {
     const s = board.states.find(x => x.name === view);
     if (!s) { view = "board"; return renderAll(); }
@@ -127,10 +153,13 @@ async function send(ids, to) {
 
 async function openCard(id) {
   if (card && card.id !== id) { sel = null; editingAnn = null; showDelta = false; delta = null; mode = "annotate"; }
-  try { card = await api("/api/card?id=" + id); } catch (e) { toast(e.message, { err: true }); return; }
+  // seen=1: the thread is on screen now, so its posts count as seen.
+  try { card = await api("/api/card?seen=1&id=" + id); } catch (e) { toast(e.message, { err: true }); return; }
   if (showDelta) delta = await api("/api/delta?id=" + id);
   renderCard();
   renderList();
+  const row = board.states.flatMap(s => s.cards).find(c => c.id === id);
+  if (row && row.new_replies) refresh(true);   // update the badges and the Unread responses count
 }
 
 function closeCard() { card = null; $("#card").hidden = true; renderList(); }
@@ -171,13 +200,35 @@ function renderCard() {
   }
   const orphans = card.orphan_answers.length ? `<h4>Answers to questions no longer on the card</h4>${card.orphan_answers.map(a =>
     `<div class="ann"><div class="who">${esc(a.question)}</div>${esc(a.answer)}</div>`).join("")}` : "";
-  const foot = mode === "edit" ? "" : `<div class="section"><h4>Comment on the whole card</h4>
-    <textarea id="note" rows="3" placeholder="Feedback for the whole card">${esc(card.note)}</textarea>${orphans}</div>`;
+  // The whole-card comment box from before threads, kept only for cards that still have one.
+  const note = card.note.trim() ? `<h4>Earlier comment on the whole card</h4>
+    <textarea id="note" rows="3" placeholder="Feedback for the whole card">${esc(card.note)}</textarea>` : "";
+  const foot = mode === "edit" ? "" : `<div class="section thread"><h4>Thread</h4>${threadHtml()}${note}${orphans}</div>`;
   const keep = el.scrollTop;
   el.innerHTML = head + body + foot;
   el.scrollTop = keep;
   const c = $("#compose textarea", el);
   if (c) c.focus();
+}
+
+function threadHtml() {
+  const posts = card.thread.map((p, i) => {
+    const isNew = p.by === "agent" && i >= card.thread_new_from;
+    return `<div class="post ${p.by === "user" ? "user" : "agent"} ${isNew ? "new" : ""}">
+      <div class="who">${esc(p.name)} · ${esc(p.time.replace("T", " "))}${isNew ? ` <span class="newtag">new</span>` : ""}</div>
+      <div class="body">${esc(p.text)}</div></div>`;
+  }).join("");
+  return `${posts || `<div class="hint nopad">No posts yet. Comment on the whole card here; your agent can reply.</div>`}
+    <div class="post-compose"><textarea id="post" rows="3" placeholder="Write a post for the whole card (Ctrl+Enter posts)">${esc(drafts[card.id] || "")}</textarea>
+    <div class="acts"><button class="primary" data-act="post">Post</button></div></div>`;
+}
+
+async function sendPost() {
+  const id = card.id, text = $("#post").value;
+  if (!text.trim()) return;
+  try { card = await api("/api/post", { id, text }); } catch (e) { return toast(e.message, { err: true }); }
+  delete drafts[id];
+  renderCard(); refresh(true);
 }
 
 function linesHtml() {
@@ -269,6 +320,7 @@ document.addEventListener("click", async ev => {
           if (e.status === 409) { const mine = $("#edittext").value; card = await api("/api/card?id=" + card.id); renderCard(); $("#edittext").value = mine; return; }
         }
         renderCard(); return refresh(true);
+      case "post": return sendPost();
       case "ann-save": return saveAnnotation(act.dataset.ann);
       case "ann-cancel": sel = null; editingAnn = null; return renderCard();
     }
@@ -297,7 +349,9 @@ document.addEventListener("mouseup", ev => {
 document.addEventListener("input", ev => {
   const t = ev.target;
   if (!card) return;
-  if (t.id === "note") {
+  if (t.id === "post") {
+    drafts[card.id] = t.value;
+  } else if (t.id === "note") {
     const id = card.id, text = t.value;
     debounce("note" + id, async () => { await api("/api/note", { id, text }); refresh(true); });
   } else if (t.dataset.q !== undefined) {
@@ -323,6 +377,7 @@ document.addEventListener("keydown", ev => {
   if (ev.target.matches("textarea, input, select")) {
     if (ev.target.closest("#compose") && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey))
       saveAnnotation($("#compose [data-ann]").dataset.ann);
+    if (ev.target.id === "post" && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); sendPost(); }
     if (ev.key === "Escape" && ev.target.closest("#compose")) { sel = null; editingAnn = null; renderCard(); }
     return;
   }
@@ -347,7 +402,7 @@ document.addEventListener("dragstart", ev => {
 document.addEventListener("dragend", () => { dragging = false; document.querySelectorAll(".drop").forEach(e => e.classList.remove("drop")); });
 document.addEventListener("dragover", ev => {
   const tgt = ev.target.closest && ev.target.closest(".col, #tabs [data-view]");
-  if (!tgt || tgt.dataset.view === "board") return;
+  if (!tgt || tgt.dataset.view === "board" || tgt.dataset.view === RESPONSES) return;
   ev.preventDefault();
   document.querySelectorAll(".drop").forEach(e => e !== tgt && e.classList.remove("drop"));
   tgt.classList.add("drop");
@@ -360,7 +415,7 @@ document.addEventListener("drop", ev => {
   const id = ev.dataTransfer.getData("text/plain");
   const to = tgt.dataset.state || tgt.dataset.view;
   const ids = checked.has(id) ? [...checked] : [id];
-  if (to && to !== "board" && stateOf(id) !== to) send(ids, to);
+  if (to && to !== "board" && to !== RESPONSES && stateOf(id) !== to) send(ids, to);
 });
 
 // ------------------------------------------------------------ refresh loop
@@ -371,6 +426,7 @@ let refreshing = false;
 async function refresh(force) {
   if (refreshing || (dragging && !force)) return;
   refreshing = true;
+  let again = false;
   try {
     board = await api("/api/board");
     $("#status").textContent = "";
@@ -379,8 +435,14 @@ async function refresh(force) {
     if (card) {
       const row = board.states.flatMap(s => s.cards).find(c => c.id === card.id);
       const typing = document.activeElement && document.activeElement.matches("textarea");
-      if (row && row.hash !== card.hash && mode !== "edit" && !typing) {
-        card = await api("/api/card?id=" + card.id);
+      const newPosts = row && row.posts !== card.thread.length;
+      if (row && (row.hash !== card.hash || newPosts) && mode !== "edit" && !typing) {
+        const shownFrom = card.thread_new_from, id = card.id;
+        card = await api("/api/card?seen=1&id=" + id);   // the open card shows its new posts, so they are seen
+        if (newPosts) {
+          card.thread_new_from = Math.min(card.thread_new_from, shownFrom);
+          again = true;   // the board's badges still count those posts as unseen
+        }
         if (showDelta) delta = await api("/api/delta?id=" + card.id);
         renderCard();
       } else if (row && !typing && mode !== "edit" && stateOf(card.id) !== card.shownState) {
@@ -390,6 +452,7 @@ async function refresh(force) {
   } catch (e) {
     $("#status").textContent = "Can't reach FlowCards: " + e.message;
   } finally { refreshing = false; }
+  if (again) refresh(true);
 }
 
 (async () => {

@@ -18,8 +18,13 @@ folder to another. FlowCards shows them as a kanban board, but a card is only on
   When the card changes later (say your agent applied your feedback), only the changed lines are unread again, and the lines
   you read before stay green. So you only reread what changed.
 - **Changes.** "Show changes" shows what changed since you last pressed Mark read. It's hidden by default. Mark read resets it.
-- **Annotate (the default).** Click a line, shift-click or select text to take in more lines, and type a comment. There is
-  also a box for a comment on the whole card.
+- **Annotate (the default).** Click a line, shift-click or select text to take in more lines, and type a comment.
+- **Thread.** At the bottom of each card is a small forum thread for the whole card. Post a comment or question there, and
+  your agent posts its replies to the same thread, so you see its answers on the card instead of only in chat.
+- **Unread responses.** This tab lists the cards with something new for you: a reply in the thread you haven't seen, or
+  lines that changed after you read the card (marked lines read, or edited it) and that you haven't read since. A card you
+  never read is listed only for a reply. Opening a card shows its replies, so they count as seen; reading the changed lines
+  (or Mark read) clears the rest.
 - **Edit.** The Edit button lets you change the card's text yourself. If the file changed on disk while you were editing,
   FlowCards won't overwrite it and tells you.
 - **Questions.** Each item listed under `Questions:` in a card gets an answer box. Ask as many as you want.
@@ -49,7 +54,7 @@ Python 3.8 or later. Nothing else: no packages, no build step. It runs on your o
 
 | Path | What it is |
 |---|---|
-| `flowcards.py` | The program: a small local web server, and the `check`, `pending` and `applied` commands. |
+| `flowcards.py` | The program: a small local web server, and the `check`, `pending`, `applied`, `thread` and `reply` commands. |
 | `static/` | The page. |
 | `scripts/folder_cards.py` | Ready-made list and move scripts for projects where each state is one folder. |
 | `examples/demo-project/` | A small project to try it on. |

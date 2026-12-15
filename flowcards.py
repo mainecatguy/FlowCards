@@ -816,7 +816,14 @@ def main(argv=None):
             print(f"Moved feedback to .flowcards/feedback/applied/: {', '.join(done) or 'none'}")
             return 0
         port = a.port or cfg["port"]
-        srv = make_server(store, port)
+        for tries in range(20):  # The port may be taken by another program: use the next free one.
+            try:
+                srv = make_server(store, port)
+                break
+            except OSError:
+                if a.port or tries == 19:
+                    raise FlowCardsError(f"port {port} is in use; pick another with --port or \"port\" in config.json")
+                port += 1
         url = f"http://127.0.0.1:{port}/"
         print(f"FlowCards {VERSION} for {store.project}")
         print(f"Open {url}  (Ctrl+C to stop)", flush=True)

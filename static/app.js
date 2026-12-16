@@ -7,6 +7,17 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;",
 let board = null;            // /api/board
 let view = "board";          // "board" or a state name
 let card = null;             // /api/card for the open card
+// A FlowCards server started before an update serves the new page without the data it now expects.
+// Fill in what is missing and say once that the server needs restarting, instead of failing.
+let staleWarned = false;
+function fillOld(c) {
+  if (c && !Array.isArray(c.thread)) {
+    c.thread = []; c.thread_new_from = 0;
+    if (!staleWarned) { staleWarned = true; toast("FlowCards was updated: close its window and start it again to get everything.", { err: true }); }
+  }
+  return c;
+}
+
 let mode = "annotate";       // "annotate" | "edit"
 let showDelta = false;
 let delta = null;
@@ -154,7 +165,7 @@ async function send(ids, to) {
 async function openCard(id) {
   if (card && card.id !== id) { sel = null; editingAnn = null; showDelta = false; delta = null; mode = "annotate"; }
   // seen=1: the thread is on screen now, so its posts count as seen.
-  try { card = await api("/api/card?seen=1&id=" + id); } catch (e) { toast(e.message, { err: true }); return; }
+  try { card = fillOld(await api("/api/card?seen=1&id=" + id)); } catch (e) { toast(e.message, { err: true }); return; }
   if (showDelta) delta = await api("/api/delta?id=" + id);
   renderCard();
   renderList();
@@ -317,7 +328,7 @@ document.addEventListener("click", async ev => {
         try { card = await api("/api/edit", { id: card.id, base_hash: card.hash, text: $("#edittext").value }); mode = "annotate"; toast("Saved to the card file."); }
         catch (e) {
           toast(e.message, { err: true });
-          if (e.status === 409) { const mine = $("#edittext").value; card = await api("/api/card?id=" + card.id); renderCard(); $("#edittext").value = mine; return; }
+          if (e.status === 409) { const mine = $("#edittext").value; card = fillOld(await api("/api/card?id=" + card.id)); renderCard(); $("#edittext").value = mine; return; }
         }
         renderCard(); return refresh(true);
       case "post": return sendPost();
@@ -435,10 +446,10 @@ async function refresh(force) {
     if (card) {
       const row = board.states.flatMap(s => s.cards).find(c => c.id === card.id);
       const typing = document.activeElement && document.activeElement.matches("textarea");
-      const newPosts = row && row.posts !== card.thread.length;
+      const newPosts = row && row.posts !== undefined && row.posts !== card.thread.length;
       if (row && (row.hash !== card.hash || newPosts) && mode !== "edit" && !typing) {
         const shownFrom = card.thread_new_from, id = card.id;
-        card = await api("/api/card?seen=1&id=" + id);   // the open card shows its new posts, so they are seen
+        card = fillOld(await api("/api/card?seen=1&id=" + id));   // the open card shows its new posts, so they are seen
         if (newPosts) {
           card.thread_new_from = Math.min(card.thread_new_from, shownFrom);
           again = true;   // the board's badges still count those posts as unseen

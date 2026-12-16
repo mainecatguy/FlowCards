@@ -466,6 +466,15 @@ async function refresh(force) {
   if (again) refresh(true);
 }
 
+// In its own window (flowcards.py window), FlowCards stops once no page is open: say when this one opens and closes.
+const pageId = Math.random().toString(36).slice(2);
+fetch("/api/page", {method: "POST", body: JSON.stringify({page: pageId, open: true})}).catch(() => {});
+window.addEventListener("pagehide", () =>
+  navigator.sendBeacon("/api/page", JSON.stringify({page: pageId, open: false})));
+window.addEventListener("pageshow", e => {
+  if (e.persisted) fetch("/api/page", {method: "POST", body: JSON.stringify({page: pageId, open: true})}).catch(() => {});
+});
+
 (async () => {
   await refresh(true);
   setInterval(refresh, ((board && board.poll_seconds) || 4) * 1000);

@@ -117,6 +117,60 @@ class StoreTests(unittest.TestCase):
         self.assertIn("My new line", (self.proj / rel).read_text(encoding="utf-8"))
 
 
+class PriorityTests(unittest.TestCase):
+    """Each column lists cards with a "Priority:" line highest first, then cards without one."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.proj = project_copy(self.tmp)
+        self.col = self.proj / "cards" / "refinement"
+        for p in self.col.glob("*.md"):
+            p.unlink()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def column(self, store):
+        listing = store.list_cards()["refinement"]
+        board = next(s for s in store.board()["states"] if s["name"] == "refinement")
+        return listing, [Path(c["path"]).stem for c in board["cards"]]
+
+    def test_highest_first_then_none(self):
+        cards = {"a-none": None, "b-low": "low", "c-high": "high", "d-medium": "Medium", "e-none": None,
+                 "f-high": "**Priority:** high", "g-odd": "someday"}
+        for name, pri in cards.items():
+            head = pri if pri and pri.startswith("**") else (f"Priority: {pri}" if pri else "Feature: none")
+            (self.col / f"{name}.md").write_text(f"# {name}\n\n{head}\n\nBody. Priority: low in prose.\n",
+                                                 encoding="utf-8")
+        store = fc.Store(self.proj, fc.load_config(self.proj))
+        listing, order = self.column(store)
+        self.assertEqual([Path(p).stem for p in listing], sorted(cards))   # the demo list script sorts by name
+        self.assertEqual(order, ["c-high", "f-high", "d-medium", "b-low", "a-none", "e-none", "g-odd"])
+        rows = {Path(c["path"]).stem: c["priority"] for s in store.board()["states"] for c in s["cards"]}
+        self.assertEqual(rows["a-none"], None)
+        self.assertEqual(rows["d-medium"], "medium")
+        self.assertEqual(rows["f-high"], "high")
+
+    def test_configured_order_and_multiword_values(self):
+        cfg_path = self.proj / ".flowcards" / "config.json"
+        cfg = fc.read_json(cfg_path, {})
+        cfg["priorities"] = ["urgent", "very high", "high", "unknown", "low"]
+        fc.write_json(cfg_path, cfg)
+        for name, pri in {"a": "low", "b": "Very High (the owner's choice)", "c": None, "d": "unknown",
+                          "e": "urgent"}.items():
+            head = f"Priority: {pri}" if pri else "Feature: none"
+            (self.col / f"{name}.md").write_text(f"# {name}\n\n{head}\n", encoding="utf-8")
+        store = fc.Store(self.proj, fc.load_config(self.proj))
+        self.assertEqual(self.column(store)[1], ["e", "b", "d", "a", "c"])
+
+    def test_no_priorities_keep_list_order(self):
+        for name in ["zeta", "alpha", "mid", "beta"]:
+            (self.col / f"{name}.md").write_text(f"# {name}\n\nSome text.\n", encoding="utf-8")
+        store = fc.Store(self.proj, fc.load_config(self.proj))
+        listing, order = self.column(store)
+        self.assertEqual(order, [Path(p).stem for p in listing])
+
+
 class ThreadTests(unittest.TestCase):
     """The card thread, and what makes a card an "unread response"."""
 

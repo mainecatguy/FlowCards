@@ -40,8 +40,14 @@ See [SETUP.md](SETUP.md). Your agent follows [AGENT-SETUP.md](AGENT-SETUP.md).
 To try it on the example project first:
 
 ```
-python flowcards.py --project examples/demo-project
+python flowcards.py window --project examples/demo-project
 ```
+
+`window` opens the board in a window of its own (Microsoft Edge or Chrome in app mode, no address bar). Its server
+picks a free port by itself and stops when you close the window. Start it with `pythonw` instead of `python`, or from
+a shortcut that does, and no console window opens either. Starting it again while it is open opens another window on
+the same board. Plain `python flowcards.py --project ...` (the `serve` command) is the old way: a server that runs
+until you press Ctrl+C, at the address it prints.
 
 (It writes its own data into `examples/demo-project/.flowcards/`. Copy the folder first if you want to keep it clean.)
 
@@ -54,8 +60,10 @@ Python 3.8 or later. Nothing else: no packages, no build step. It runs on your o
 
 | Path | What it is |
 |---|---|
-| `flowcards.py` | The program: a small local web server, and the `check`, `pending`, `applied`, `thread` and `reply` commands. |
+| `flowcards.py` | The program: a small local web server, and the `window`, `check`, `pending`, `applied`, `thread` and `reply` commands. |
+| `appwindow.py` | The `window` command: the app window, and stopping the server when it closes. |
 | `static/` | The page. |
 | `scripts/folder_cards.py` | Ready-made list and move scripts for projects where each state is one folder. |
 | `examples/demo-project/` | A small project to try it on. |
 | `tests/test_flowcards.py` | Tests: `python tests/test_flowcards.py` |
+| `tests/test_window.py` | Windows test of the `window` command. It opens and closes real windows. |

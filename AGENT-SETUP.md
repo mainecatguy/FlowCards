@@ -45,6 +45,7 @@ is one folder, use the ready-made `scripts/folder_cards.py` and skip writing scr
 | `reject_state` | Where the Reject button sends cards. `null` hides the button. What "rejected" means is the project's choice: for example, the move script can archive the card. |
 | `undo_seconds` | How long the Undo button stays up after a send. |
 | `send_buttons_below` | With fewer visible states than this, each state gets a send button; otherwise a "Send to..." menu. |
+| `priorities` | Default `["high", "medium", "low"]`. Each column lists cards by the value of their first line that starts with `Priority:` (case and markdown ignored; text from a `(` on is ignored), in this order. Cards with no such line, or a value not listed, come last. Within one priority, cards keep the list script's order, so a project whose cards have no priorities is listed as before. |
 
 ## The script contract
 
@@ -75,16 +76,18 @@ python <FlowCards>/flowcards.py check --project <project>
 prints the number of cards in each state, or the problem. Then start it:
 
 ```
-python <FlowCards>/flowcards.py --project <project>
+python <FlowCards>/flowcards.py window --project <project>
 ```
 
-It opens `http://127.0.0.1:8765/` (change `port` in the config if that's taken). Give the user that link. A small launcher in
-the project helps them start it again later, for example `flowcards.bat`:
+It opens the board in a window of its own, on a free port it picks itself, and stops when the user closes the window.
+Give the user a shortcut that starts it with `pythonw.exe` (no console window), for example one whose target is:
 
 ```
-@echo off
-python "C:\path\to\FlowCards\flowcards.py" --project "%~dp0."
+"C:\path\to\pythonw.exe" "C:\path\to\FlowCards\flowcards.py" window --project "C:\path\to\project"
 ```
+
+Without Edge or Chrome, use `flowcards.py serve --project <project>` instead: it serves `http://127.0.0.1:8765/`
+(the `port` in the config, or the next free one) until Ctrl+C.
 
 ## What goes in `.flowcards/`
 

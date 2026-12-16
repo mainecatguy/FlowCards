@@ -39,6 +39,9 @@ DEFAULT_CONFIG = {
     "port": 8765,
     "similarity_threshold": 0.6,
     "command_timeout": 120,
+    # Each column lists cards by their "Priority:" line, in this order; cards without one (or with a value not
+    # listed here) come last. Within one priority, cards keep the list script's order.
+    "priorities": ["high", "medium", "low"],
 }
 
 
@@ -128,6 +131,28 @@ def subject_of(lines, fallback):
         if line.strip():
             return line.strip()
     return fallback
+
+
+_PRIORITY_RE = re.compile(r"^[\s*_>-]*priority[*_]*\s*:[*_]*\s*([^(]*)", re.IGNORECASE)
+
+
+def priority_of(lines):
+    """The value of the card's first line that starts with "Priority:", lower case, or None.
+    "**Priority:** Very high (my guess)" gives "very high"."""
+    for line in lines:
+        m = _PRIORITY_RE.match(line)
+        if m:
+            value = " ".join(re.sub(r"[*_`.,;]", " ", m.group(1)).split()).lower()
+            return value or None
+    return None
+
+
+def priority_rank(priority, order):
+    """Sort key: the priority's place in `order`; cards with none (or a word not in `order`) after all of them."""
+    try:
+        return order.index(priority)
+    except ValueError:
+        return len(order)
 
 
 _LIST_RE = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+(.*)$")
@@ -326,8 +351,10 @@ class Store:
             shell = False
         env = dict(os.environ, FLOWCARDS_PROJECT=str(self.project), FLOWCARDS_CARD=card or "",
                    FLOWCARDS_STATE=state or "")
+        # CREATE_NO_WINDOW: under pythonw (the FlowCards window) each script would otherwise flash a console.
         return subprocess.run(args, cwd=self.project, capture_output=True, text=True, shell=shell, env=env,
-                              timeout=self.cfg["command_timeout"], encoding="utf-8", errors="replace")
+                              stdin=subprocess.DEVNULL, timeout=self.cfg["command_timeout"], encoding="utf-8",
+                              errors="replace", creationflags=0x08000000 if os.name == "nt" else 0)
 
     def list_cards(self):
         r = self.run_cmd(self.cfg["list_command"])
@@ -548,6 +575,7 @@ class Store:
         changed = self.changed_unseen(st, lines)
         return {
             "id": cid, "path": st["path"], "subject": subject_of(lines, Path(st["path"]).stem),
+            "priority": priority_of(lines),
             "unread": sum(1 for t, r in zip(lines, st["read"]) if t.strip() and not r),
             "questions": len(qs), "open_questions": sum(1 for q in qs if q["text"] not in answered),
             "feedback": fb is not None, "hash": st["hash"],
@@ -558,10 +586,12 @@ class Store:
     def board(self):
         with self.lock:
             listing = self.sync()
+            order = [str(p).lower() for p in self.cfg["priorities"] or []]
             states = []
             for s in self.cfg["states"]:
-                states.append({"name": s["name"], "label": s["label"], "hidden": s["hidden"],
-                               "cards": [self.card_row(cid) for cid in listing.get(s["name"], [])]})
+                rows = [self.card_row(cid) for cid in listing.get(s["name"], [])]
+                rows.sort(key=lambda r: priority_rank(r["priority"], order))   # stable: list order within a priority
+                states.append({"name": s["name"], "label": s["label"], "hidden": s["hidden"], "cards": rows})
             return {"title": self.cfg["title"] or self.project.name, "states": states,
                     "reject_state": self.cfg["reject_state"], "undo_seconds": self.cfg["undo_seconds"],
                     "send_buttons_below": self.cfg["send_buttons_below"], "poll_seconds": self.cfg["poll_seconds"]}
@@ -823,10 +853,17 @@ class ConflictError(FlowCardsError):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     store = None
+    pages = None      # appwindow.Pages when FlowCards runs in its own window: which pages are open
     server_version = "FlowCards/" + VERSION
 
     def log_message(self, fmt, *args):
         pass
+
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok and self.pages:
+            self.pages.touch()
+        return ok
 
     def _host_ok(self):
         host = (self.headers.get("Host") or "").split(":")[0]
@@ -848,6 +885,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         try:
+            if u.path == "/api/ping":
+                return self._send(200, {"flowcards": True, "version": VERSION})
             if u.path == "/api/board":
                 return self._send(200, self.store.board())
             if u.path == "/api/card":
@@ -877,6 +916,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n) or b"{}")
             s = self.store
             p = urllib.parse.urlparse(self.path).path
+            if p == "/api/page":     # a page opened or closed; the window server stops when none is open
+                if self.pages:
+                    (self.pages.hello if data.get("open") else self.pages.bye)(str(data["page"]))
+                return self._send(200, {"ok": True})
             if p == "/api/read":
                 return self._send(200, s.mark_read(data["id"], data.get("lines"), data.get("read", True)))
             if p == "/api/annotate":
@@ -918,7 +961,9 @@ class Server(http.server.ThreadingHTTPServer):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="flowcards", description="Batch review of markdown cards on a kanban board.")
     ap.add_argument("command", nargs="?", default="serve",
-                    choices=["serve", "check", "pending", "applied", "thread", "reply"])
+                    choices=["serve", "window", "check", "pending", "applied", "thread", "reply"],
+                    help="serve: a server you open in a browser. window: FlowCards in its own window; the server "
+                         "stops when the window closes (see appwindow.py)")
     ap.add_argument("cards", nargs="*",
                     help="applied: card ids or paths. thread: one card. reply: one card, then the reply text "
                          "(\"-\" reads it from stdin)")
@@ -933,6 +978,9 @@ def main(argv=None):
     try:
         cfg = load_config(a.project, a.config)
         store = Store(a.project, cfg)
+        if a.command == "window":
+            import appwindow
+            return appwindow.run(store, make_server)
         if a.command == "check":
             listing = store.sync()
             for s in cfg["states"]:
@@ -998,8 +1046,14 @@ def main(argv=None):
         except KeyboardInterrupt:
             pass
         return 0
-    except FlowCardsError as e:
-        print(f"flowcards: {e}", file=sys.stderr)
+    except Exception as e:
+        if a.command != "window":
+            if isinstance(e, FlowCardsError):
+                print(f"flowcards: {e}", file=sys.stderr)
+                return 2
+            raise
+        import appwindow       # no console in window mode: say what went wrong where the user can see it
+        appwindow.message_box(f"FlowCards could not start for {a.project}:\n\n{e}")
         return 2
 
 
